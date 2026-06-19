@@ -1,0 +1,28 @@
+issuer: http://dex:5556/dex
+
+storage:
+  type: sqlite3
+  config:
+    file: /var/dex/dex.db
+
+web:
+  http: 0.0.0.0:5556
+
+oauth2:
+  skipApprovalScreen: true
+
+staticClients:
+  - id: flair-ui
+    redirectURIs:
+      - http://localhost:4200/callback
+      - http://flair-ui/callback
+    name: FLAIR UI
+    secret: flair-ui-secret-e2e
+
+enablePasswordDB: true
+
+staticPasswords:
+  - email: "rssi@flair.local"
+    hash: "$2y$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8F4u"  # password: flair2026
+    username: "RSSI Test"
+    userID: "rssi-test-user-id"

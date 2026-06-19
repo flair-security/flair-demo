@@ -1,0 +1,118 @@
+version: "3.9"
+
+# End-to-end stack for local dev and CI E2E tests.
+# Usage:
+#   docker compose -f .github/docker-compose.e2e.yml up --build
+#   docker compose -f .github/docker-compose.e2e.yml down -v
+
+volumes:
+  postgres_data:
+  dex_data:
+  certs:
+
+services:
+
+  # ─── Cert generator (self-signed for E2E only) ──────────────────────────────
+  certs:
+    image: alpine/openssl:latest
+    volumes:
+      - certs:/certs
+    command: >
+      sh -c "
+        if [ ! -f /certs/server.crt ]; then
+          openssl req -x509 -newkey rsa:4096 -keyout /certs/server.key \
+            -out /certs/server.crt -sha256 -days 365 -nodes \
+            -subj '/CN=flair-core' \
+            -addext 'subjectAltName=DNS:flair-core,DNS:localhost';
+        fi
+      "
+
+  # ─── PostgreSQL ─────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: flair
+      POSTGRES_USER: flair
+      POSTGRES_PASSWORD: flair_dev_only
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "flair"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ─── Dex (OIDC provider) ────────────────────────────────────────────────────
+  dex:
+    image: ghcr.io/dexidp/dex:v2.39.1
+    volumes:
+      - ./.github/dex-config.yaml:/etc/dex/config.yaml:ro
+    ports:
+      - "5556:5556"
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:5556/dex/.well-known/openid-configuration"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ─── flair-core (API) ───────────────────────────────────────────────────────
+  flair-core:
+    build:
+      context: ../../flair-core
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      dex:
+        condition: service_healthy
+      certs:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgres://flair:flair_dev_only@postgres:5432/flair?sslmode=disable
+      JWKS_URL: http://dex:5556/dex/keys
+      LISTEN_ADDR: :8443
+      TLS_CERT_FILE: /certs/server.crt
+      TLS_KEY_FILE: /certs/server.key
+    volumes:
+      - certs:/certs:ro
+    ports:
+      - "8443:8443"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "--no-check-certificate", "https://localhost:8443/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ─── flair-ui (Angular + nginx) ─────────────────────────────────────────────
+  flair-ui:
+    build:
+      context: ../../flair-ui
+      dockerfile: Dockerfile
+    depends_on:
+      flair-core:
+        condition: service_healthy
+    environment:
+      API_BASE_URL: https://flair-core:8443
+    ports:
+      - "4200:80"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:80"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ─── flair-agent (eBPF — skipped in E2E, requires real kernel) ─────────────
+  # flair-agent requires CAP_NET_ADMIN and a real Linux kernel with eBPF support.
+  # Enable only on a bare-metal CI runner with: --cap-add NET_ADMIN --cap-add SYS_PTRACE
+  # flair-agent:
+  #   build:
+  #     context: ../../flair-agent
+  #     dockerfile: Dockerfile
+  #   network_mode: host
+  #   cap_add: [NET_ADMIN, SYS_PTRACE]
+  #   environment:
+  #     CORE_ADDR: localhost:9090
+  #   depends_on:
+  #     flair-core:
+  #       condition: service_healthy
